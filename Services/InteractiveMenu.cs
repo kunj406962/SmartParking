@@ -3,124 +3,153 @@ using SmartParking.Models;
 
 namespace SmartParking.Services;
 
-public class ParkingManager
+/// <summary>
+/// Keyboard-driven menu on top of ParkingManager.
+/// Every action reuses the same classes and exception handling as the demo.
+/// </summary>
+public class InteractiveMenu
 {
     private readonly ParkingLot _lot;
-    private readonly Queue<Vehicle> _queue = new();
-    private readonly List<Vehicle> _overflow = new();
+    private readonly ParkingManager _manager;
+    private readonly ParkingData _data;
 
-    public ParkingManager(ParkingLot lot)
+    public InteractiveMenu(ParkingLot lot, ParkingManager manager, ParkingData data)
     {
-        _lot = lot ?? throw new ArgumentNullException(nameof(lot));
+        _lot = lot;
+        _manager = manager;
+        _data = data;
     }
 
-    public void AddToQueue(Vehicle vehicle)
+    public void Run()
     {
-        _queue.Enqueue(vehicle);
-    }
+        Console.WriteLine("=== Smart Parking Allocation System (interactive) ===");
+        Console.WriteLine($"Lot ready with {_lot.GetSpots().Count} spot(s).");
 
-    /// <summary>Serves arrivals in first-come, first-served order.</summary>
-    public void ProcessQueue()
-    {
-        while (_queue.Count > 0)
+        while (true)
         {
-            Vehicle vehicle = _queue.Dequeue();
-
-            if (_overflow.Any(v => v.Plate == vehicle.Plate))
+            PrintMenu();
+            string? choice = Prompt("Choose an option");
+            if (choice == null)
             {
-                Logger.Warn($"Vehicle {vehicle.Plate} is already waiting in overflow. Duplicate ignored.");
-                continue;
+                return; // input ended (Ctrl+D / Ctrl+Z)
             }
 
             try
             {
-                ParkingSpot spot = _lot.Assign(vehicle);
-                Logger.Info($"Parked {vehicle} in spot {spot}.");
+                switch (choice.Trim())
+                {
+                    case "1": ParkVehicle(); break;
+                    case "2": ReleaseVehicle(); break;
+                    case "3": _manager.PrintStatus(); break;
+                    case "4": AddSpot(); break;
+                    case "5": QueueVehiclesFromFile(); break;
+                    case "0":
+                    case "q":
+                        Console.WriteLine("Goodbye.");
+                        return;
+                    default:
+                        Logger.Warn($"'{choice}' is not a menu option. Enter a number from the list.");
+                        break;
+                }
             }
-            catch (ParkingFullException ex)
+            catch (AggregateException ex)
             {
-                _overflow.Add(vehicle);
-                Logger.Warn($"OVERFLOW: {ex.Message} Added to the waiting list.");
-            }
-            catch (InvalidVehicleException ex)
-            {
-                Logger.Warn($"Skipped vehicle: {ex.Message}");
-            }
-            catch (InvalidSpotException ex)
-            {
-                Logger.Error($"Spot problem while parking {vehicle.Plate}: {ex.Message}");
+                Logger.Error($"A parallel availability check failed: {ex.Flatten().InnerException?.Message ?? ex.Message}");
             }
         }
     }
 
-    public void ReleaseVehicle(string plate)
+    private static void PrintMenu()
     {
+        Console.WriteLine();
+        Console.WriteLine("  1) Park a vehicle");
+        Console.WriteLine("  2) Release a vehicle");
+        Console.WriteLine("  3) Show status");
+        Console.WriteLine("  4) Add a parking spot");
+        Console.WriteLine("  5) Queue the vehicles from the data file");
+        Console.WriteLine("  0) Exit");
+    }
+
+    private void ParkVehicle()
+    {
+        string? plate = Prompt("Plate");
+        if (plate == null) return;
+
+        Size? size = ReadSize();
+        if (size == null) return;
+
         try
         {
-            ParkingSpot spot = _lot.Release(plate);
-            Logger.Info($"Released {plate.Trim().ToUpperInvariant()} from spot {spot}.");
-            RetryOverflow();
+            _manager.AddToQueue(new Vehicle(plate, size.Value));
+            _manager.ProcessQueue();
         }
-        catch (VehicleNotFoundException ex)
+        catch (InvalidVehicleException ex)
         {
-            Logger.Warn(ex.Message);
+            Logger.Warn($"Vehicle rejected: {ex.Message}");
+        }
+    }
+
+    private void ReleaseVehicle()
+    {
+        string? plate = Prompt("Plate to release");
+        if (plate == null) return;
+
+        _manager.ReleaseVehicle(plate);
+    }
+
+    private void AddSpot()
+    {
+        string? id = Prompt("New spot ID");
+        if (id == null) return;
+
+        Size? size = ReadSize();
+        if (size == null) return;
+
+        try
+        {
+            _lot.AddSpot(new ParkingSpot(id, size.Value, true));
+            Logger.Info($"Added spot {id.Trim()} ({size.Value}).");
+            _manager.RetryOverflow(); // a new spot may fit a waiting vehicle
         }
         catch (InvalidSpotException ex)
         {
-            Logger.Error($"Spot problem while releasing: {ex.Message}");
+            Logger.Warn($"Spot rejected: {ex.Message}");
         }
     }
 
-    public IReadOnlyList<Vehicle> GetOverflow() => _overflow.AsReadOnly();
-
-    public void PrintStatus()
+    private void QueueVehiclesFromFile()
     {
-        Console.WriteLine();
-        Console.WriteLine("---------------- PARKING STATUS ----------------");
-        foreach (ParkingSpot spot in _lot.GetSpots())
-        {
-            string state = spot.ParkedPlate != null
-                ? $"occupied by {spot.ParkedPlate}"
-                : spot.IsAvailable ? "free" : "out of service";
-            Console.WriteLine($"  {spot.Id,-6} {spot.Size,-8} {state}");
-        }
+        List<Vehicle> vehicles = DataLoader.LoadVehicles(_data);
+        Console.WriteLine($"Queued {vehicles.Count} vehicle(s) from the data file.");
 
-        if (_overflow.Count == 0)
+        foreach (Vehicle vehicle in vehicles)
         {
-            Console.WriteLine("  Overflow list: empty");
+            _manager.AddToQueue(vehicle);
         }
-        else
-        {
-            Console.WriteLine($"  Overflow list: {string.Join(", ", _overflow)}");
-        }
-        Console.WriteLine("------------------------------------------------");
-        Console.WriteLine();
+        _manager.ProcessQueue();
     }
 
-    /// <summary>After a spot is freed or added, gives every waiting vehicle (in order) another try.</summary>
-    public void RetryOverflow()
+    private static Size? ReadSize()
     {
-        foreach (Vehicle vehicle in _overflow.ToList())
+        string? text = Prompt("Size (compact or large, or c / l)");
+        if (text == null) return null;
+
+        text = text.Trim().ToLowerInvariant();
+        if (text == "c") text = "compact";
+        if (text == "l") text = "large";
+
+        if (SizeParser.TryParse(text, out Size size))
         {
-            try
-            {
-                ParkingSpot spot = _lot.Assign(vehicle);
-                _overflow.Remove(vehicle);
-                Logger.Info($"Overflow vehicle {vehicle} now parked in spot {spot}.");
-            }
-            catch (ParkingFullException)
-            {
-                // Still no room for this one; it keeps waiting.
-            }
-            catch (InvalidVehicleException ex)
-            {
-                _overflow.Remove(vehicle);
-                Logger.Warn($"Removed from overflow: {ex.Message}");
-            }
-            catch (InvalidSpotException ex)
-            {
-                Logger.Error($"Spot problem during overflow retry: {ex.Message}");
-            }
+            return size;
         }
+
+        Logger.Warn($"Unknown size '{text}'. Enter compact or large.");
+        return null;
+    }
+
+    private static string? Prompt(string label)
+    {
+        Console.Write($"{label}: ");
+        return Console.ReadLine();
     }
 }
