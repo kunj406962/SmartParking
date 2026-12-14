@@ -1,0 +1,10 @@
+{
+  "parkingSpots": [
+    {"id": "P1", "size": "compact", "available": true},
+    {"id": "P2", "size": "large", "available": true}
+  ],
+  "vehicles": [
+    {"plate": "ABC123", "size": "compact"},
+    {"plate": "XYZ789", "size": "large"}
+  ]
+}
