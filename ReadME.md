@@ -82,7 +82,6 @@ dotnet run                                  # demo with Data/parking.json
 dotnet run -- --interactive                 # menu: park, release, status, add spot
 dotnet run -- Data/parking_starter.json     # the original two-spot starter data
 dotnet run -- path/to/your.json             # any data file
-dotnet run -- --selftest                    # 13 automated checks
 dotnet run -- --stress                      # sequential vs parallel timing
 ```
 
