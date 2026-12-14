@@ -2,7 +2,11 @@
 
 Advanced Programming Final Exam Hackathon, Project 3.
 
-**Team:** _add member names here_
+**Team:**
+Kunj Kalpeshkumar Patel
+Zeynep Ozdemir
+Temiloluwa Bankole
+Sehajbir Kaur
 
 ## Project description
 
